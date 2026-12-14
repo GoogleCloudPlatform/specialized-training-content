@@ -17,12 +17,13 @@ For binary files (PDFs, images), use the signed URL tools to bypass the MCP laye
 
 ## IAM Requirements
 
-The Cloud Run service account needs:
+The Cloud Run service account needs bucket-scoped least-privilege IAM:
 
-- `roles/storage.objectViewer` (or `objectAdmin`) on the target bucket
+- `roles/storage.objectAdmin` on the interventions bucket (`${PROJECT_ID}-cymbal-meet-interventions`)
+- `roles/storage.objectViewer` on the reference docs bucket (`${PROJECT_ID}-cymbal-meet-refs`)
 - `roles/iam.serviceAccountTokenCreator` on **itself** — required for `signBlob` when generating signed URLs
 
-> **Note:** Full project setup via `setup/setup.sh` grants `roles/storage.objectAdmin` at the project level (a superset of the bucket-level permissions listed above), so no additional bucket-level grants are needed when using the standard provisioning path.
+> **Note:** Full project setup via `setup/setup.sh` grants these bucket-scoped roles rather than project-wide `roles/storage.objectAdmin`, ensuring `gcs-mcp-sa` cannot read or write the agent staging bucket or other buckets.
 
 ## Local Development
 
@@ -55,9 +56,14 @@ source .venv/bin/activate
 uv pip install -r requirements.txt
 ```
 
-### 4. Run the Server
+### 4. Configure Bucket Allowlists and Run the Server
+
+Set the fail-closed bucket allowlist environment variables (use `;` or `,` to separate multiple read buckets) before running locally:
 
 ```bash
+export ALLOWED_UPLOAD_BUCKETS="YOUR_PROJECT-cymbal-meet-interventions"
+export ALLOWED_READ_BUCKETS="YOUR_PROJECT-cymbal-meet-interventions;YOUR_PROJECT-cymbal-meet-refs"
+export ALLOWED_UPLOAD_PREFIX="interventions/"
 python server.py
 # Listening on http://localhost:8080
 # MCP endpoint: http://localhost:8080/mcp

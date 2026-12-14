@@ -157,19 +157,6 @@ for role in "${AGENT_ROLES[@]}"; do
   echo "    $AGENT_SA  <- $role"
 done
 
-MCP_ROLES=(
-  "roles/storage.objectAdmin"
-)
-
-for role in "${MCP_ROLES[@]}"; do
-  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-    --member="serviceAccount:${MCP_SA_EMAIL}" \
-    --role="$role" \
-    --condition=None \
-    --quiet &>/dev/null
-  echo "    $MCP_SA  <- $role"
-done
-
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -195,6 +182,11 @@ create_bucket_if_missing "$INTERVENTIONS_BUCKET" "-b on"
 # Interventions bucket needs public read for PDF URLs
 echo "    Setting public read on interventions bucket..."
 gsutil iam ch allUsers:objectViewer "$INTERVENTIONS_BUCKET" 2>/dev/null || true
+
+# Grant MCP SA bucket-scoped least-privilege access (no access to staging bucket)
+echo "    Granting bucket-scoped GCS IAM to $MCP_SA_EMAIL..."
+gsutil iam ch "serviceAccount:${MCP_SA_EMAIL}:objectAdmin" "$INTERVENTIONS_BUCKET" 2>/dev/null || true
+gsutil iam ch "serviceAccount:${MCP_SA_EMAIL}:objectViewer" "$REFS_BUCKET" 2>/dev/null || true
 
 # Provision Discovery Engine service agent and grant read access to refs bucket
 echo "    Provisioning Discovery Engine service agent..."
@@ -280,6 +272,7 @@ gcloud run deploy "$SERVICE_NAME" \
   --min-instances=1 \
   --max-instances=3 \
   --timeout=300 \
+  --set-env-vars="ALLOWED_UPLOAD_BUCKETS=${PROJECT_ID}-cymbal-meet-interventions,ALLOWED_READ_BUCKETS=${PROJECT_ID}-cymbal-meet-interventions;${PROJECT_ID}-cymbal-meet-refs,ALLOWED_UPLOAD_PREFIX=interventions/" \
   --project="$PROJECT_ID" \
   --quiet
 

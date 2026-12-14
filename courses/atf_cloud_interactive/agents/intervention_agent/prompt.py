@@ -4,7 +4,7 @@ import os
 
 INTERVENTIONS_BUCKET = os.environ.get(
     "INTERVENTIONS_BUCKET",
-    f"gs://{os.environ.get('GOOGLE_CLOUD_PROJECT', 'PROJECT')}-interventions"
+    f"gs://{os.environ.get('GOOGLE_CLOUD_PROJECT', 'PROJECT')}-cymbal-meet-interventions"
 )
 
 INTERVENTION_AGENT_INSTRUCTION = f"""\

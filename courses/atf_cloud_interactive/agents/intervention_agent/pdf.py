@@ -3,18 +3,41 @@
 Renders a branded HTML template via Jinja2 and converts to PDF with WeasyPrint.
 """
 
+import html
 import os
 import re
 import tempfile
+import uuid
 from datetime import datetime
 
-from jinja2 import Template
-from weasyprint import HTML
+from jinja2 import Environment
 
 try:
     from weasyprint import HTML
 except (ImportError, OSError):
     HTML = None
+
+
+PDF_OUTPUT_DIR = os.path.realpath(
+    os.path.join(tempfile.gettempdir(), "cymbal_interventions")
+)
+
+
+def _deny_url_fetcher(url: str, *args, **kwargs):
+    """Block all external and local URL fetches during WeasyPrint rendering."""
+    raise ValueError(
+        f"URL fetching is disabled during PDF generation (blocked: {url!r})"
+    )
+
+
+def _safe_slug(name: str, max_len: int = 64) -> str:
+    """Sanitize a customer name into a safe filename slug."""
+    raw = str(name or "").strip().lower().replace(" ", "-").replace("_", "-")
+    slug = re.sub(r"[^a-z0-9-]", "", raw)
+    slug = re.sub(r"-{2,}", "-", slug).strip("-")
+    if max_len > 0:
+        slug = slug[:max_len].strip("-")
+    return slug or "customer"
 
 
 PDF_TEMPLATE = """
@@ -324,12 +347,14 @@ def _format_rag_content_as_html(text: str) -> str:
         end = numbered_matches[i + 1].start() if i + 1 < len(numbered_matches) else len(text)
         item_text = text[start:end].strip()
         # Bold the lead-in phrase if it ends with a colon (e.g. "Configure DSCP QoS Markings:")
-        item_text = re.sub(
-            r'^([^:]{3,60}):\s*',
-            r'<strong>\1:</strong> ',
-            item_text,
-        )
-        html_parts.append(f'  <li>{item_text}</li>')
+        lead_match = re.match(r'^([^:]{3,60}):\s*(.*)$', item_text)
+        if lead_match:
+            escaped_lead = html.escape(lead_match.group(1), quote=True)
+            escaped_rest = html.escape(lead_match.group(2), quote=True)
+            formatted_item = f'<strong>{escaped_lead}:</strong> {escaped_rest}'.rstrip()
+        else:
+            formatted_item = html.escape(item_text, quote=True)
+        html_parts.append(f'  <li>{formatted_item}</li>')
     html_parts.append('</ol>')
 
     return '\n'.join(html_parts)
@@ -342,13 +367,13 @@ def _format_bullets_and_paragraphs(text: str) -> str:
 
     if len(segments) <= 1:
         # No bullets found — wrap as paragraph
-        return f'<p>{text}</p>'
+        return f'<p>{html.escape(text, quote=True)}</p>'
 
     html_parts = []
     # First segment is preamble before bullets
     preamble = segments[0].strip()
     if preamble:
-        html_parts.append(f'<p>{preamble}</p>')
+        html_parts.append(f'<p>{html.escape(preamble, quote=True)}</p>')
 
     html_parts.append('<ul>')
     for seg in segments[1:]:
@@ -357,7 +382,7 @@ def _format_bullets_and_paragraphs(text: str) -> str:
         seg = re.sub(r'\s+[A-Z][A-Za-z\s]{3,50}:\s*$', '', seg)
         seg = seg.rstrip('.')
         if seg:
-            html_parts.append(f'  <li>{seg}.</li>')
+            html_parts.append(f'  <li>{html.escape(seg, quote=True)}.</li>')
     html_parts.append('</ul>')
 
     return '\n'.join(html_parts)
@@ -370,7 +395,7 @@ def _format_resources_as_html(resources_text: str) -> str:
     lines = [line.strip() for line in resources_text.splitlines() if line.strip()]
     if not lines:
         return "<p>See recommendations above for further details.</p>"
-    items = "\n".join(f"  <li>{line}</li>" for line in lines)
+    items = "\n".join(f"  <li>{html.escape(line, quote=True)}</li>" for line in lines)
     return f"<ul>\n{items}\n</ul>"
 
 
@@ -409,7 +434,8 @@ def generate_pdf_from_template(
 
     resources_html = _format_resources_as_html(relevant_resources)
 
-    template = Template(PDF_TEMPLATE)
+    env = Environment(autoescape=True)
+    template = env.from_string(PDF_TEMPLATE)
     html_content = template.render(
         customer_name=customer_name,
         customer_id=customer_id,
@@ -423,13 +449,19 @@ def generate_pdf_from_template(
         relevant_resources_html=resources_html,
     )
 
-    pdf_bytes = HTML(string=html_content).write_pdf()
+    pdf_bytes = HTML(
+        string=html_content,
+        url_fetcher=_deny_url_fetcher,
+    ).write_pdf()
 
-    output_dir = os.path.dirname(os.path.abspath(__file__))
-    safe_name = customer_name.strip().lower().replace(" ", "-")
-    file_path = os.path.join(output_dir, f"{safe_name}_intervention.pdf")
+    os.makedirs(PDF_OUTPUT_DIR, mode=0o700, exist_ok=True)
+    safe_name = _safe_slug(customer_name)
+    nonce = uuid.uuid4().hex[:8]
+    filename = f"{safe_name}_{nonce}_intervention.pdf"
+    file_path = os.path.realpath(os.path.join(PDF_OUTPUT_DIR, filename))
+    if not file_path.startswith(PDF_OUTPUT_DIR + os.sep):
+        raise ValueError("Resolved PDF output path escaped allowed output directory.")
     with open(file_path, "wb") as f:
         f.write(pdf_bytes)
 
     return {"file_path": file_path, "size_bytes": len(pdf_bytes)}
-    

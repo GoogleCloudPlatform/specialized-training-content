@@ -62,6 +62,7 @@ gcloud run deploy "$SERVICE_NAME" \
   --min-instances=1 \
   --max-instances=3 \
   --timeout=300 \
+  --set-env-vars="ALLOWED_UPLOAD_BUCKETS=${PROJECT_ID}-cymbal-meet-interventions,ALLOWED_READ_BUCKETS=${PROJECT_ID}-cymbal-meet-interventions;${PROJECT_ID}-cymbal-meet-refs,ALLOWED_UPLOAD_PREFIX=interventions/" \
   --project="$PROJECT_ID" \
   --quiet
 

@@ -17,4 +17,7 @@ RUN uv pip install --no-cache --system -r requirements.txt
 
 COPY . ./
 
+RUN useradd --create-home --shell /usr/sbin/nologin appuser
+USER appuser
+
 ENTRYPOINT ["sh", "-c", "uvicorn agent:a2a_app --host 0.0.0.0 --port ${PORT:-8080}"]
