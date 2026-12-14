@@ -55,18 +55,17 @@ The React client provides a simple chat interface for interacting with the Agent
 
 1. **Initialization**: When the page loads, the client is served from the Cloud Run proxy's `/` endpoint (static files from `dist/`)
 
-2. **Session Creation**: Before sending the first message, the client creates a session:
+2. **Session Creation**: Before sending the first message, the client creates a session (the proxy derives `user_id` from the verified IAP or OAuth token):
    ```javascript
    POST /api/sessions
-   { "user_id": "unique-user-id" }
-   → { "session_id": "...", "user_id": "..." }
+   {}
+   → { "session_id": "...", "user_id": "<verified-subject>" }
    ```
 
 3. **Sending Queries**: User messages are sent to the proxy with session context:
    ```javascript
    POST /api/query
    {
-     "user_id": "unique-user-id",
      "session_id": "session-from-step-2",
      "message": "User's question"
    }
@@ -83,20 +82,20 @@ The FastAPI proxy serves as the secure bridge between the client and Gemini plat
 1. **Static File Serving**: Serves the built React application from the `dist/` directory at the root path (`/`)
 
 2. **Session Management** (`/api/sessions`):
-   - Receives user ID from client
-   - Calls `remote_agent.async_create_session(user_id=...)`
-   - Returns session ID to client for subsequent requests
+   - Verifies the caller's IAP JWT (`X-Goog-IAP-JWT-Assertion`) or Google OAuth ID token (`Authorization: Bearer ...`) and derives `user_id` strictly from the verified `sub` claim
+   - Calls `remote_agent.async_create_session(user_id=...)` and records session ownership
+   - Returns session ID and verified user ID to client for subsequent requests
 
 3. **Query Streaming** (`/api/query`):
-   - Receives user ID, session ID, and message from client
-   - Calls `remote_agent.async_stream_query()` with these parameters
+   - Verifies the caller's identity and session ownership, enforces message length and rate limits
+   - Calls `remote_agent.async_stream_query()` using the verified `user_id`
    - Converts the async iterator of events into Server-Sent Events (SSE)
    - Streams events back to client in real-time
    - Each event includes type information and relevant data (text chunks, tool calls, etc.)
 
-4. **Error Handling**: Wraps SDK calls with try/except blocks and returns appropriate HTTP error codes
+4. **Error Handling**: Wraps SDK calls with try/except blocks and returns generic HTTP error responses while logging diagnostics server-side
 
-5. **CORS Configuration**: Allows cross-origin requests (configured for development; restrict in production)
+5. **CORS Configuration**: Restricted to explicit origins configured via `ALLOWED_ORIGINS` (disabled by default for same-origin serving)
 
 The proxy is stateless—all session state is managed by Gemini platform Agent Runtime, making it easy to scale horizontally on Cloud Run.
 
@@ -108,6 +107,12 @@ The proxy is stateless—all session state is managed by Gemini platform Agent R
 | `GOOGLE_CLOUD_LOCATION` | Agent Platform endpoint location (e.g., `us-central1`) | Yes |
 | `GOOGLE_CLOUD_STAGING_BUCKET` | GCS bucket for staging | Yes |
 | `AGENT_RESOURCE_NAME` | Full resource name of the agent (e.g., `projects/<PROJECT_NUMBER>/locations/<LOCATION>/reasoningEngines/<ENGINE_ID>`) | Yes |
+| `IAP_AUDIENCE` | Expected IAP JWT audience (`/projects/<PROJECT_NUMBER>/global/backendServices/<BACKEND_SERVICE_ID>` or Cloud Run service audience) | Yes (for IAP) |
+| `GOOGLE_OAUTH_CLIENT_ID` | OAuth Client ID for `Authorization: Bearer` Google ID token verification | Yes (if using Bearer auth) |
+| `ALLOWED_ORIGINS` | Comma-separated list of allowed CORS origins (wildcard `*` is ignored) | No (default: none) |
+| `MAX_MESSAGE_LENGTH` | Maximum allowed prompt length in characters | No (default: 4000) |
+| `RATE_LIMIT_REQUESTS` | Maximum requests per principal/IP per window | No (default: 20) |
+| `RATE_LIMIT_WINDOW_SECONDS` | Sliding rate-limit window duration in seconds | No (default: 60) |
 | `PORT` | Server port | No (default: 8080) |
 
 ## Deployment
@@ -124,8 +129,8 @@ The proxy is stateless—all session state is managed by Gemini platform Agent R
 gcloud run deploy cloudrun-proxy \
     --source . \
     --region us-central1 \
-    --allow-unauthenticated \
-    --set-env-vars GOOGLE_CLOUD_PROJECT=<YOUR_PROJECT_ID>,GOOGLE_CLOUD_LOCATION=<YOUR_LOCATION>,GOOGLE_CLOUD_STAGING_BUCKET=<YOUR_PROJECT_ID>,AGENT_RESOURCE_NAME=projects/<YOUR_PROJECT_NUMBER>/locations/<YOUR_LOCATION>/reasoningEngines/<YOUR_ENGINE_ID>
+    --no-allow-unauthenticated \
+    --set-env-vars GOOGLE_CLOUD_PROJECT=<YOUR_PROJECT_ID>,GOOGLE_CLOUD_LOCATION=<YOUR_LOCATION>,GOOGLE_CLOUD_STAGING_BUCKET=<YOUR_PROJECT_ID>,AGENT_RESOURCE_NAME=projects/<YOUR_PROJECT_NUMBER>/locations/<YOUR_LOCATION>/reasoningEngines/<YOUR_ENGINE_ID>,IAP_AUDIENCE=/projects/<YOUR_PROJECT_NUMBER>/locations/<YOUR_LOCATION>/services/<YOUR_SERVICE_NAME>
 ```
 
 ### Configure Identity-Aware Proxy (IAP)
@@ -133,12 +138,7 @@ gcloud run deploy cloudrun-proxy \
 1. **Set up OAuth consent screen** in Google Cloud Console
 2. **Enable IAP** for your Cloud Run service
 3. **Add authorized users** who can access the application
-4. **Update Cloud Run** to require authentication:
-   ```bash
-   gcloud run services update cloudrun-proxy \
-     --region us-central1 \
-     --no-allow-unauthenticated
-   ```
+4. **Confirm IAP audience and authentication** are configured on the service (`--no-allow-unauthenticated` and `IAP_AUDIENCE`).
 
 ## Local Development
 
@@ -162,7 +162,8 @@ The server will start on `http://localhost:8080`
 
 ## Security
 
-- **IAP Authentication**: Only authorized users can access the application
+- **IAP / OIDC JWT Verification**: Every `/api/sessions` and `/api/query` request must present a valid IAP assertion (`X-Goog-IAP-JWT-Assertion`) or Google ID token; `user_id` is derived strictly from the verified `sub` claim and session ownership is enforced server-side
+- **Abuse Controls**: Message length caps (`MAX_MESSAGE_LENGTH`) and sliding-window rate limiting (`RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS`) protect Agent Engine and Gemini quota
 - **No API Keys in Client**: All Agent Runtime communication happens server-side
 - **Stateless Proxy**: No sensitive data stored in the proxy service
-- **CORS**: Configure `allow_origins` in production to restrict access
+- **Strict CORS & Headers**: Wildcard `*` CORS origins are rejected; `ALLOWED_ORIGINS` defaults to empty (same-origin only) and baseline security headers (`CSP`, `X-Frame-Options`, `X-Content-Type-Options`) are applied
